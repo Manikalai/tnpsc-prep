@@ -10,6 +10,14 @@ const admin = supabaseAdmin();
 const AREA = process.env.TRIAL_AREA || "tamil-grammar";
 const WANT = Number(process.env.TRIAL_COUNT || 20);
 const L = ["அ", "ஆ", "இ", "ஈ"];
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+// Google's best free model is sometimes busy (503): wait and try again rather than fall back to a weaker model
+async function ask<T>(o: Parameters<typeof generateJSON>[0]): Promise<{ data: T }> {
+  for (let i = 1; ; i++) {
+    try { return await generateJSON<T>(o); }
+    catch (e) { if (i >= 8) throw e; console.log(`busy, retry ${i} in ${30 * i}s`); await sleep(30000 * i); }
+  }
+}
 
 // real TNPSC questions on Tamil grammar, used as the pattern
 const KW = /பிரித்|புணர்ச்சி|இலக்கணக் குறிப்பு|இலக்கணக்குறிப்பு|பகுபத|வினைமுற்று|பெயரெச்சம்|வினையெச்சம்|தொகை|எழுவாய்|பயனிலை|செயப்பாட்டு|வேர்ச்சொல்|எதிர்ச்சொல்|பிழை|மரபு|ஒலி வேறுபாடு|அளபெடை|மோனை|எதுகை|வல்லினம்|சந்திப்|விகுதி|இடைநிலை/;
@@ -30,7 +38,7 @@ Return JSON {"questions":[{"stem":"","options":["","","",""],"answer_index":0,"e
 
 const made: Q[] = [];
 for (let round = 0; round < 3 && made.length < WANT + 8; round++) {
-  const { data } = await generateJSON<{ questions: Q[] }>({
+  const { data } = await ask<{ questions: Q[] }>({
     providers: ["gemini"],
     system: SYSTEM,
     user: `=== REAL TNPSC QUESTIONS (the standard to match) ===\n${exText}\n\n${made.length ? `=== ALREADY WRITTEN (do not repeat these words/points) ===\n${made.map((q) => q.stem).join("\n")}\n\n` : ""}Write 12 new questions.`,
@@ -45,7 +53,7 @@ for (let round = 0; round < 3 && made.length < WANT + 8; round++) {
 const kept: (Q & { review: string })[] = [], rejected: { stem: string; why: string }[] = [];
 for (let b = 0; b < made.length; b += 8) {
   const batch = made.slice(b, b + 8);
-  const { data } = await generateJSON<{ reviews: { id: number; my_answer: number; standard: boolean; single_answer: boolean; spelling_ok: boolean; why: string }[] }>({
+  const { data } = await ask<{ reviews: { id: number; my_answer: number; standard: boolean; single_answer: boolean; spelling_ok: boolean; why: string }[] }>({
     providers: ["gemini"],
     system: `You are the chief examiner reviewing draft TNPSC General Tamil grammar questions. Be harsh. For each: first solve it yourself (my_answer, 0-3) without looking at any key; then judge: standard = true only if it matches real TNPSC quality and tests a standard grammar point (not trivia, not vague); single_answer = exactly one option is correct by standard grammar books; spelling_ok = Tamil spelling and options are correct. why: one short Tamil sentence. Return JSON {"reviews":[{"id":0,"my_answer":0,"standard":true,"single_answer":true,"spelling_ok":true,"why":""}]}`,
     user: batch.map((q, i) => `[${i}] ${q.stem}\n(0) ${q.options[0]}  (1) ${q.options[1]}  (2) ${q.options[2]}  (3) ${q.options[3]}`).join("\n\n"),
